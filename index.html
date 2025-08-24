@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>AST Inventory Tracker (Firebase with User Tracking)</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; background: #f4faff; color: #002b5c; }
+    header { background: #004080; color: white; text-align: center; padding: 16px; }
+    .container { max-width: 100%; padding: 15px; }
+    .form-section, .filter-section { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 15px; }
+    input, select, button { flex: 1; padding: 10px; border-radius: 8px; border: 1px solid #ccc; font-size: 16px; }
+    button { background: #004080; color: white; border: none; cursor: pointer; }
+    button:active { background: #0066cc; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }
+    th, td { border: 1px solid #ddd; padding: 10px; text-align: center; }
+    th { background: #004080; color: white; }
+    .used { background: #ffebee; color: #a30000; }
+    .instock { background: #e6f9ff; color: #004080; }
+    #reader { width: 100%; max-width: 350px; margin: 0 auto; border: 2px solid #004080; border-radius: 10px; overflow: hidden; }
+    .summary { margin-top: 15px; display: flex; justify-content: space-between; font-weight: bold; background: #f0f8ff; padding: 10px; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <header><h1>AST Inventory Tracker</h1></header>
+  <div class="container">
+    <div class="form-section">
+      <input type="text" id="cNumber" placeholder="Enter or scan C number">
+      <select id="status">
+        <option value="In Stock">In Stock</option>
+        <option value="Used">Used</option>
+      </select>
+      <input type="text" id="username" placeholder="Your Name">
+      <button onclick="addItem()">Add</button>
+      <button onclick="toggleScanner()">📷 Scan</button>
+    </div>
+
+    <div class="filter-section">
+      <input type="text" id="searchInput" placeholder="Search" onkeyup="renderTable()">
+      <select id="filterStatus" onchange="renderTable()">
+        <option value="All">All</option>
+        <option value="In Stock">In Stock</option>
+        <option value="Used">Used</option>
+      </select>
+    </div>
+
+    <div id="reader" style="display:none;"></div>
+
+    <table id="inventoryTable">
+      <thead>
+        <tr><th>C Number</th><th>Status</th><th>Date</th><th>Updated By</th><th>Actions</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+
+    <div class="summary" id="summary">
+      <div>In Stock: 0</div>
+      <div>Used: 0</div>
+      <div>Total: 0</div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-app.js";
+    import { getDatabase, ref, set, update, remove, onValue } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-database.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyCKUhC-yNaeQ7Wp-jxrV8CeuobvvXSMBRo",
+      authDomain: "ast-inventory-32611.firebaseapp.com",
+      databaseURL: "https://ast-inventory-32611-default-rtdb.firebaseio.com",
+      projectId: "ast-inventory-32611",
+      storageBucket: "ast-inventory-32611.firebasestorage.app",
+      messagingSenderId: "169229748891",
+      appId: "1:169229748891:web:be050ae2a603d6fa7e943e",
+      measurementId: "G-4QV199NBX2"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+
+    let html5QrCode = null;
+
+    function renderTable(snapshotData) {
+      const tbody = document.querySelector("#inventoryTable tbody");
+      tbody.innerHTML = "";
+      let inStock = 0, used = 0;
+
+      let inventory = [];
+      if (snapshotData) {
+        for (let key in snapshotData) {
+          inventory.push({ cNumber: key, ...snapshotData[key] });
+        }
+      }
+
+      const searchTerm = document.getElementById("searchInput").value.toLowerCase();
+      const filterStatus = document.getElementById("filterStatus").value;
+
+      const filteredInventory = inventory.filter(item => {
+        const matchesSearch = item.cNumber.toLowerCase().includes(searchTerm);
+        const matchesStatus = filterStatus === "All" || item.status === filterStatus;
+        return matchesSearch && matchesStatus;
+      });
+
+      filteredInventory.forEach(item => {
+        const row = document.createElement("tr");
+        row.className = item.status === "Used" ? "used" : "instock";
+        if(item.status === "Used") used++; else inStock++;
+
+        row.innerHTML = `
+          <td>${item.cNumber}</td>
+          <td>${item.status}</td>
+          <td>${item.date}</td>
+          <td>${item.user || ''}</td>
+          <td>
+            <button onclick="toggleStatus('${item.cNumber}','${item.status}')">Toggle</button>
+            <button onclick="deleteItem('${item.cNumber}')">Delete</button>
+          </td>
+        `;
+        tbody.appendChild(row);
+      });
+
+      document.getElementById("summary").innerHTML = `
+        <div>In Stock: ${inStock}</div>
+        <div>Used: ${used}</div>
+        <div>Total: ${filteredInventory.length}</div>
+      `;
+    }
+
+    const inventoryRef = ref(db, 'inventory/');
+    onValue(inventoryRef, (snapshot) => {
+      const data = snapshot.val();
+      renderTable(data);
+    });
+
+    window.addItem = async function(cNumberFromQR = null) {
+      const cNumber = cNumberFromQR || document.getElementById("cNumber").value.trim();
+      const status = document.getElementById("status").value;
+      const user = document.getElementById("username").value.trim() || "Unknown";
+      if (!cNumber) return alert("Please enter a C Number or scan QR");
+      const date = new Date().toLocaleString();
+      await set(ref(db, 'inventory/' + cNumber), { status, date, user });
+      document.getElementById("cNumber").value = "";
+    }
+
+    window.toggleStatus = async function(cNumber, currentStatus) {
+      const newStatus = currentStatus === "Used" ? "In Stock" : "Used";
+      const user = document.getElementById("username").value.trim() || "Unknown";
+      await update(ref(db, 'inventory/' + cNumber), { status: newStatus, date: new Date().toLocaleString(), user });
+    }
+
+    window.deleteItem = async function(cNumber) {
+      if (confirm("Delete this item?")) {
+        await remove(ref(db, 'inventory/' + cNumber));
+      }
+    }
+
+    window.toggleScanner = function() {
+      const reader = document.getElementById("reader");
+      if (reader.style.display === "none") {
+        reader.style.display = "block";
+        startScanner();
+      } else {
+        stopScanner();
+        reader.style.display = "none";
+      }
+    }
+
+    function startScanner() {
+      html5QrCode = new Html5Qrcode("reader");
+      html5QrCode.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: 200 },
+        qrCodeMessage => {
+          const user = document.getElementById("username").value.trim() || "Unknown";
+          update(ref(db, 'inventory/' + qrCodeMessage), { status: "Used", date: new Date().toLocaleString(), user });
+          stopScanner();
+          document.getElementById("reader").style.display = "none";
+        },
+        errorMessage => { console.log("QR Scan Error:", errorMessage); }
+      ).catch(err => { console.error("Unable to start scanner:", err); });
+    }
+
+    function stopScanner() {
+      if (html5QrCode) {
+        html5QrCode.stop().then(() => {
+          html5QrCode.clear();
+          html5QrCode = null;
+        });
+      }
+    }
+  </script>
+</body>
+</html>
